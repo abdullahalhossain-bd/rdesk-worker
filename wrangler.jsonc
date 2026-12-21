@@ -1,0 +1,22 @@
+{
+  "$schema": "https://developers.cloudflare.com/workers/wrangler/configuration/",
+  "name": "rdesk-signaling",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-17",
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "RDESK_HUB",
+        "class_name": "RDeskHub"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "RDeskHub"
+      ]
+    }
+  ]
+}
