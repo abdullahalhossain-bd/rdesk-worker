@@ -464,17 +464,35 @@ export class RDeskHub {
           const caps = validCaps(m.caps);
           const requestedCaps = Array.isArray(m.caps) ? m.caps : [];
 
-          if (
-            !/^\d{9}$/.test(peerId) ||
-            peerId === a.deviceId ||
-            !isValidPub(peerPub) ||
-            await deviceIdFromPub(peerPub) !== peerId ||
-            !isValidSessionCaps(requestedCaps) ||
-            !isValidUnattendedCapabilities(caps) ||
-            caps.length !== requestedCaps.length ||
-            !isValidSignature(m.sig)
-          ) {
-            safeSend(ws, trustGrantFailure(peerId, peerPub, "bad_trust"));
+          let invalidReason = "";
+          if (!/^\d{9}$/.test(peerId)) {
+            invalidReason = "invalid_peer_id";
+          } else if (peerId === a.deviceId) {
+            invalidReason = "self_grant";
+          } else if (!isValidPub(peerPub)) {
+            invalidReason = "invalid_peer_pub";
+          } else if ((await deviceIdFromPub(peerPub)) !== peerId) {
+            invalidReason = "peer_id_pub_mismatch";
+          } else if (!isValidSessionCaps(requestedCaps)) {
+            invalidReason = "invalid_session_caps";
+          } else if (!isValidUnattendedCapabilities(caps)) {
+            invalidReason = "invalid_unattended_caps";
+          } else if (caps.length !== requestedCaps.length) {
+            invalidReason = "caps_length_mismatch";
+          } else if (!isValidSignature(m.sig)) {
+            invalidReason = "invalid_signature_format";
+          }
+
+          if (invalidReason) {
+            console.warn("trust.grant rejected", {
+              from: a.deviceId,
+              peerId,
+              reason: invalidReason,
+            });
+            safeSend(
+              ws,
+              trustGrantFailure(peerId, peerPub, "bad_trust", invalidReason)
+            );
             break;
           }
 
@@ -491,7 +509,15 @@ export class RDeskHub {
           );
 
           if (!valid) {
-            safeSend(ws, trustGrantFailure(peerId, peerPub, "bad_signature"));
+            console.warn("trust.grant signature failed", {
+              from: a.deviceId,
+              peerId,
+              reason: "bad_signature",
+            });
+            safeSend(
+              ws,
+              trustGrantFailure(peerId, peerPub, "bad_signature", "signature_verify_failed")
+            );
             break;
           }
 
@@ -1214,13 +1240,15 @@ function validCaps(x) {
     : [];
 }
 
-function trustGrantFailure(peerId, peerPub, code) {
-  return {
+function trustGrantFailure(peerId, peerPub, code, reason = "") {
+  const payload = {
     t: "trust.grant.failed",
     peerId,
     peerPub: typeof peerPub === "string" ? peerPub : "",
     code,
   };
+  if (reason) payload.reason = reason;
+  return payload;
 }
 
 function trustKey(hostId, peerId) {
