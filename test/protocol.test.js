@@ -6,6 +6,7 @@ import {
   isValidPub,
   isValidSignature,
   isValidFingerprint,
+  trustGrantFailure,
 } from "../src/index.js";
 
 test("screen control requires view capability", () => {
@@ -57,4 +58,17 @@ test("DTLS fingerprints require exactly 32 hexadecimal octets", () => {
   assert.equal(isValidFingerprint(valid), true);
   assert.equal(isValidFingerprint("AA:BB"), false);
   assert.equal(isValidFingerprint(valid.replace(":", "-")), false);
+});
+
+test("trust grant failures use a scoped response instead of a generic signaling error", () => {
+  assert.deepEqual(
+    trustGrantFailure("123456789", "A".repeat(43), "bad_trust"),
+    {
+      t: "trust.grant.failed",
+      peerId: "123456789",
+      peerPub: "A".repeat(43),
+      code: "bad_trust",
+    },
+  );
+  assert.equal(trustGrantFailure("123456789", null, "bad_trust").peerPub, "");
 });
