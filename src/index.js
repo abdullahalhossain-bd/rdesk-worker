@@ -474,12 +474,7 @@ export class RDeskHub {
             caps.length !== requestedCaps.length ||
             !isValidSignature(m.sig)
           ) {
-            safeSend(ws, {
-              t: "trust.grant.failed",
-              peerId,
-              peerPub: typeof peerPub === "string" ? peerPub : "",
-              code: "bad_trust",
-            });
+            safeSend(ws, trustGrantFailure(peerId, peerPub, "bad_trust"));
             break;
           }
 
@@ -496,12 +491,7 @@ export class RDeskHub {
           );
 
           if (!valid) {
-            safeSend(ws, {
-              t: "trust.grant.failed",
-              peerId,
-              peerPub,
-              code: "bad_signature",
-            });
+            safeSend(ws, trustGrantFailure(peerId, peerPub, "bad_signature"));
             break;
           }
 
@@ -1224,6 +1214,15 @@ function validCaps(x) {
     : [];
 }
 
+function trustGrantFailure(peerId, peerPub, code) {
+  return {
+    t: "trust.grant.failed",
+    peerId,
+    peerPub: typeof peerPub === "string" ? peerPub : "",
+    code,
+  };
+}
+
 function trustKey(hostId, peerId) {
   return `trust:${hostId}:${peerId}`;
 }
@@ -1372,4 +1371,4 @@ function cryptoRandomInt(min, max) {
 
   return min + (a[0] % (max - min + 1));
 }
-export { isValidSessionCaps, isValidUnattendedCapabilities, isValidPub, isValidSignature, isValidFingerprint };
+export { isValidSessionCaps, isValidUnattendedCapabilities, isValidPub, isValidSignature, isValidFingerprint, trustGrantFailure };
