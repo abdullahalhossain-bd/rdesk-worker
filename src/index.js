@@ -445,15 +445,25 @@ export class RDeskHub {
             record.peer.deviceId === a.deviceId &&
             record.peer.pub === a.pub;
 
-          safeSend(ws, {
-            t: "trust.status.result",
+          safeSend(ws, trustStatusResult("remote", peerId, peerPub, record, granted));
+
+          // Also report the grant this caller issued to the peer. The app uses
+          // this authoritative direction to reconcile its cached enabled state.
+          const localRecord = await this.state.storage.get(
+            trustKey(a.deviceId, peerId)
+          );
+          const localGranted = !!localRecord &&
+            localRecord.host.deviceId === a.deviceId &&
+            localRecord.host.pub === a.pub &&
+            localRecord.peer.deviceId === peerId &&
+            localRecord.peer.pub === peerPub;
+          safeSend(ws, trustStatusResult(
+            "local",
             peerId,
             peerPub,
-            granted,
-            caps: granted ? record.caps : [],
-            createdAt: granted ? record.createdAt : 0,
-            lastConnectedAt: granted ? record.lastConnectedAt : 0,
-          });
+            localRecord,
+            localGranted
+          ));
 
           break;
         }
@@ -1251,6 +1261,19 @@ function trustGrantFailure(peerId, peerPub, code, reason = "") {
   return payload;
 }
 
+function trustStatusResult(direction, peerId, peerPub, record, granted) {
+  return {
+    t: "trust.status.result",
+    direction,
+    peerId,
+    peerPub,
+    granted,
+    caps: granted ? record.caps : [],
+    createdAt: granted ? record.createdAt : 0,
+    lastConnectedAt: granted ? record.lastConnectedAt : 0,
+  };
+}
+
 function trustKey(hostId, peerId) {
   return `trust:${hostId}:${peerId}`;
 }
@@ -1399,4 +1422,4 @@ function cryptoRandomInt(min, max) {
 
   return min + (a[0] % (max - min + 1));
 }
-export { isValidSessionCaps, isValidUnattendedCapabilities, isValidPub, isValidSignature, isValidFingerprint, trustGrantFailure };
+export { isValidSessionCaps, isValidUnattendedCapabilities, isValidPub, isValidSignature, isValidFingerprint, trustGrantFailure, trustStatusResult };
