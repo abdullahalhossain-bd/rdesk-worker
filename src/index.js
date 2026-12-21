@@ -474,7 +474,13 @@ export class RDeskHub {
             caps.length !== requestedCaps.length ||
             !isValidSignature(m.sig)
           ) {
-            return sendError(ws, "bad_trust");
+            safeSend(ws, {
+              t: "trust.grant.failed",
+              peerId,
+              peerPub: typeof peerPub === "string" ? peerPub : "",
+              code: "bad_trust",
+            });
+            break;
           }
 
           const valid = await verifyEd25519(
@@ -489,7 +495,15 @@ export class RDeskHub {
             m.sig
           );
 
-          if (!valid) return sendError(ws, "bad_signature");
+          if (!valid) {
+            safeSend(ws, {
+              t: "trust.grant.failed",
+              peerId,
+              peerPub,
+              code: "bad_signature",
+            });
+            break;
+          }
 
           const record = {
             host: { deviceId: a.deviceId, pub: a.pub },
