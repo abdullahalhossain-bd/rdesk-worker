@@ -72,3 +72,26 @@ test("trust grant failures use a scoped response instead of a generic signaling 
   );
   assert.equal(trustGrantFailure("123456789", null, "bad_trust").peerPub, "");
 });
+
+test("trustGrantFailure includes optional reason and omits empty reason", () => {
+  assert.deepEqual(
+    trustGrantFailure("826679672", "pub_key_value", "bad_trust", "peer_id_pub_mismatch"),
+    {
+      t: "trust.grant.failed",
+      peerId: "826679672",
+      peerPub: "pub_key_value",
+      code: "bad_trust",
+      reason: "peer_id_pub_mismatch",
+    }
+  );
+
+  assert.deepEqual(
+    trustGrantFailure("826679672", null, "bad_trust", ""),
+    {
+      t: "trust.grant.failed",
+      peerId: "826679672",
+      peerPub: "",
+      code: "bad_trust",
+    }
+  );
+});
