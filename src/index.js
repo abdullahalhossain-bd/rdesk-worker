@@ -426,7 +426,7 @@ export class RDeskHub {
           const peerPub = m.peerPub;
 
           if (
-            !/^\d{9}$/.test(peerId) ||
+            !/^\\d{9}$/.test(peerId) ||
             peerId === a.deviceId ||
             !isValidPub(peerPub) ||
             await deviceIdFromPub(peerPub) !== peerId
@@ -434,26 +434,33 @@ export class RDeskHub {
             return sendError(ws, "bad_trust");
           }
 
-          // Return only the grant that the requested peer made to this caller.
-          const record = await this.state.storage.get(
+          // The peer may have granted this caller unattended access.
+          const remoteRecord = await this.state.storage.get(
             trustKey(peerId, a.deviceId)
           );
+          const remoteGranted = !!remoteRecord &&
+            remoteRecord.host.deviceId === peerId &&
+            remoteRecord.host.pub === peerPub &&
+            remoteRecord.peer.deviceId === a.deviceId &&
+            remoteRecord.peer.pub === a.pub;
+          safeSend(ws, trustStatusResult(
+            "remote", peerId, peerPub, remoteRecord, remoteGranted
+          ));
 
-          const granted = !!record &&
-            record.host.deviceId === peerId &&
-            record.host.pub === peerPub &&
-            record.peer.deviceId === a.deviceId &&
-            record.peer.pub === a.pub;
-
-          safeSend(ws, {
-            t: "trust.status.result",
-            peerId,
-            peerPub,
-            granted,
-            caps: granted ? record.caps : [],
-            createdAt: granted ? record.createdAt : 0,
-            lastConnectedAt: granted ? record.lastConnectedAt : 0,
-          });
+          // Also report the grant this caller issued to the peer. This lets
+          // the host reconcile its local trusted-device list after reinstall,
+          // storage recovery, or a missed acknowledgement.
+          const localRecord = await this.state.storage.get(
+            trustKey(a.deviceId, peerId)
+          );
+          const localGranted = !!localRecord &&
+            localRecord.host.deviceId === a.deviceId &&
+            localRecord.host.pub === a.pub &&
+            localRecord.peer.deviceId === peerId &&
+            localRecord.peer.pub === peerPub;
+          safeSend(ws, trustStatusResult(
+            "local", peerId, peerPub, localRecord, localGranted
+          ));
 
           break;
         }
@@ -1245,6 +1252,19 @@ function trustGrantFailure(peerId, peerPub, code, reason) {
   };
 }
 
+function trustStatusResult(direction, peerId, peerPub, record, granted) {
+  return {
+    t: "trust.status.result",
+    direction,
+    peerId,
+    peerPub,
+    granted,
+    caps: granted ? record.caps : [],
+    createdAt: granted ? record.createdAt : 0,
+    lastConnectedAt: granted ? record.lastConnectedAt : 0,
+  };
+}
+
 function trustKey(hostId, peerId) {
   return `trust:${hostId}:${peerId}`;
 }
@@ -1393,4 +1413,4 @@ function cryptoRandomInt(min, max) {
 
   return min + (a[0] % (max - min + 1));
 }
-export { isValidSessionCaps, isValidUnattendedCapabilities, isValidPub, isValidSignature, isValidFingerprint, trustGrantFailure };
+export { isValidSessionCaps, isValidUnattendedCapabilities, isValidPub, isValidSignature, isValidFingerprint, trustGrantFailure, trustStatusResult };
