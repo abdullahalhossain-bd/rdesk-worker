@@ -661,6 +661,7 @@ export class RDeskHub {
           );
 
           const unattended = !!grant &&
+            isValidUnattendedCapabilities(caps) &&
             grant.host.pub === hostIdentity.pub &&
             grant.peer.pub === a.pub &&
             isSubset(caps, grant.caps);
