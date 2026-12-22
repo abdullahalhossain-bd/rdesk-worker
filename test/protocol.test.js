@@ -8,6 +8,7 @@ import {
   isValidFingerprint,
   trustGrantFailure,
   trustStatusResult,
+  isAuthorizedUnattendedSession,
 } from "../src/index.js";
 
 test("screen control requires view capability", () => {
@@ -115,5 +116,30 @@ test("trust status returns both local and remote grant directions", () => {
       createdAt: 0,
       lastConnectedAt: 0,
     },
+  );
+});
+
+test("legacy screen/control grants never auto-authorize unattended sessions", () => {
+  const cameraGrant = {
+    host: { pub: "host-key" },
+    peer: { pub: "viewer-key" },
+    caps: ["camera", "location"],
+  };
+  assert.equal(
+    isAuthorizedUnattendedSession(cameraGrant, "host-key", "viewer-key", ["camera"]),
+    true,
+  );
+  assert.equal(
+    isAuthorizedUnattendedSession(cameraGrant, "host-key", "viewer-key", ["camera", "files"]),
+    false,
+  );
+  const legacyGrant = {
+    host: { pub: "host-key" },
+    peer: { pub: "viewer-key" },
+    caps: ["view", "control"],
+  };
+  assert.equal(
+    isAuthorizedUnattendedSession(legacyGrant, "host-key", "viewer-key", ["view", "control"]),
+    false,
   );
 });
