@@ -660,11 +660,12 @@ export class RDeskHub {
             trustKey(to, a.deviceId)
           );
 
-          const unattended = !!grant &&
-            isValidUnattendedCapabilities(caps) &&
-            grant.host.pub === hostIdentity.pub &&
-            grant.peer.pub === a.pub &&
-            isSubset(caps, grant.caps);
+          const unattended = isAuthorizedUnattendedSession(
+            grant,
+            hostIdentity.pub,
+            a.pub,
+            caps
+          );
 
           const sid = randomToken(18);
           const sessionRecord = {
@@ -1253,6 +1254,14 @@ function trustGrantFailure(peerId, peerPub, code, reason) {
   };
 }
 
+function isAuthorizedUnattendedSession(grant, hostPub, viewerPub, caps) {
+  return !!grant &&
+    isValidUnattendedCapabilities(caps) &&
+    grant.host?.pub === hostPub &&
+    grant.peer?.pub === viewerPub &&
+    isSubset(caps, grant.caps);
+}
+
 function trustStatusResult(direction, peerId, peerPub, record, granted) {
   return {
     t: "trust.status.result",
@@ -1414,4 +1423,4 @@ function cryptoRandomInt(min, max) {
 
   return min + (a[0] % (max - min + 1));
 }
-export { isValidSessionCaps, isValidUnattendedCapabilities, isValidPub, isValidSignature, isValidFingerprint, trustGrantFailure, trustStatusResult };
+export { isValidSessionCaps, isValidUnattendedCapabilities, isValidPub, isValidSignature, isValidFingerprint, trustGrantFailure, trustStatusResult, isAuthorizedUnattendedSession };
