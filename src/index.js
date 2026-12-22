@@ -464,17 +464,35 @@ export class RDeskHub {
           const caps = validCaps(m.caps);
           const requestedCaps = Array.isArray(m.caps) ? m.caps : [];
 
-          if (
-            !/^\d{9}$/.test(peerId) ||
-            peerId === a.deviceId ||
-            !isValidPub(peerPub) ||
-            await deviceIdFromPub(peerPub) !== peerId ||
-            !isValidSessionCaps(requestedCaps) ||
+          let invalidReason = null;
+          if (!/^\d{9}$/.test(peerId)) {
+            invalidReason = "invalid_peer_id";
+          } else if (peerId === a.deviceId) {
+            invalidReason = "self_grant";
+          } else if (!isValidPub(peerPub)) {
+            invalidReason = "invalid_peer_pub";
+          } else if (await deviceIdFromPub(peerPub) !== peerId) {
+            invalidReason = "peer_id_mismatch";
+          } else if (!isValidSessionCaps(requestedCaps)) {
+            invalidReason = "invalid_capabilities";
+          } else if (
             !isValidUnattendedCapabilities(caps) ||
-            caps.length !== requestedCaps.length ||
-            !isValidSignature(m.sig)
+            caps.length !== requestedCaps.length
           ) {
-            return sendError(ws, "bad_trust");
+            invalidReason = "invalid_unattended_capabilities";
+          } else if (!isValidSignature(m.sig)) {
+            invalidReason = "invalid_signature_format";
+          }
+
+          if (invalidReason) {
+            safeSend(ws, {
+              t: "trust.grant.failed",
+              peerId,
+              peerPub,
+              code: "bad_trust",
+              reason: invalidReason,
+            });
+            break;
           }
 
           const valid = await verifyEd25519(
@@ -489,7 +507,16 @@ export class RDeskHub {
             m.sig
           );
 
-          if (!valid) return sendError(ws, "bad_signature");
+          if (!valid) {
+            safeSend(ws, {
+              t: "trust.grant.failed",
+              peerId,
+              peerPub,
+              code: "bad_signature",
+              reason: "signature_verification_failed",
+            });
+            break;
+          }
 
           const record = {
             host: { deviceId: a.deviceId, pub: a.pub },
