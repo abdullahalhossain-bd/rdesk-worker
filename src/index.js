@@ -426,7 +426,7 @@ export class RDeskHub {
           const peerPub = m.peerPub;
 
           if (
-            !/^\\d{9}$/.test(peerId) ||
+            !/^\d{9}$/.test(peerId) ||
             peerId === a.deviceId ||
             !isValidPub(peerPub) ||
             await deviceIdFromPub(peerPub) !== peerId
