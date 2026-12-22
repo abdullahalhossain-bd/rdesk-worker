@@ -1257,6 +1257,7 @@ function trustGrantFailure(peerId, peerPub, code, reason) {
 function isAuthorizedUnattendedSession(grant, hostPub, viewerPub, caps) {
   return !!grant &&
     isValidUnattendedCapabilities(caps) &&
+    isValidUnattendedCapabilities(grant.caps) &&
     grant.host?.pub === hostPub &&
     grant.peer?.pub === viewerPub &&
     isSubset(caps, grant.caps);
