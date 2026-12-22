@@ -7,6 +7,7 @@ import {
   isValidSignature,
   isValidFingerprint,
   trustGrantFailure,
+  trustStatusResult,
 } from "../src/index.js";
 
 test("screen control requires view capability", () => {
@@ -79,6 +80,40 @@ test("trust grant failures are correlated and include actionable reasons", () =>
       peerPub: "",
       code: "bad_signature",
       reason: "signature_verification_failed",
+    },
+  );
+});
+
+test("trust status returns both local and remote grant directions", () => {
+  const record = {
+    caps: ["camera", "location"],
+    createdAt: 100,
+    lastConnectedAt: 200,
+  };
+  assert.deepEqual(
+    trustStatusResult("local", "123456789", "peer-pub", record, true),
+    {
+      t: "trust.status.result",
+      direction: "local",
+      peerId: "123456789",
+      peerPub: "peer-pub",
+      granted: true,
+      caps: ["camera", "location"],
+      createdAt: 100,
+      lastConnectedAt: 200,
+    },
+  );
+  assert.deepEqual(
+    trustStatusResult("remote", "123456789", "peer-pub", null, false),
+    {
+      t: "trust.status.result",
+      direction: "remote",
+      peerId: "123456789",
+      peerPub: "peer-pub",
+      granted: false,
+      caps: [],
+      createdAt: 0,
+      lastConnectedAt: 0,
     },
   );
 });
