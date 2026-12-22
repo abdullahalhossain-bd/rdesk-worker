@@ -142,4 +142,13 @@ test("legacy screen/control grants never auto-authorize unattended sessions", ()
     isAuthorizedUnattendedSession(legacyGrant, "host-key", "viewer-key", ["view", "control"]),
     false,
   );
+  const mixedLegacyGrant = {
+    host: { pub: "host-key" },
+    peer: { pub: "viewer-key" },
+    caps: ["camera", "view", "control"],
+  };
+  assert.equal(
+    isAuthorizedUnattendedSession(mixedLegacyGrant, "host-key", "viewer-key", ["camera"]),
+    false,
+  );
 });
