@@ -34,8 +34,17 @@ export default {
       return json({
         ok: true,
         service: "rdesk-signaling",
-        version: 3,
+        version: 4,
       });
+    }
+
+    if (url.pathname === "/app-config") {
+      return json(getAppConfig(env));
+    }
+
+    if (url.pathname === "/presence/ping" || url.pathname === "/presence") {
+      const id = env.RDESK_HUB.idFromName("global");
+      return env.RDESK_HUB.get(id).fetch(request);
     }
 
     if (url.pathname === "/ws") {
@@ -57,7 +66,7 @@ export default {
 
     return json({
       service: "rdesk-signaling",
-      endpoints: ["/health", "/ws"],
+      endpoints: ["/health", "/app-config", "/presence/ping", "/presence", "/ws"],
     });
   },
 };
@@ -69,6 +78,71 @@ export class RDeskHub {
   }
 
   async fetch(request) {
+    const url = new URL(request.url);
+
+    if (url.pathname === "/presence/ping") {
+      if (request.method !== "POST") {
+        return json({ error: "method_not_allowed" }, 405);
+      }
+      try {
+        const body = await request.json();
+        const deviceId = cleanId(body && body.deviceId);
+        if (!/^\d{9}$/.test(deviceId)) {
+          return json({ error: "bad_device_id" }, 400);
+        }
+        const source = typeof body.source === "string" ? body.source.slice(0, 40) : "native";
+        const now = Date.now();
+        const prev = await this.state.storage.get(`presence:${deviceId}`);
+        let lastLocation = prev && prev.lastLocation ? prev.lastLocation : null;
+        if (
+          body &&
+          body.lastLocation &&
+          typeof body.lastLocation === "object" &&
+          Number.isFinite(Number(body.lastLocation.lat)) &&
+          Number.isFinite(Number(body.lastLocation.lon))
+        ) {
+          lastLocation = {
+            lat: Number(body.lastLocation.lat),
+            lon: Number(body.lastLocation.lon),
+            accuracy: Number.isFinite(Number(body.lastLocation.accuracy))
+              ? Number(body.lastLocation.accuracy)
+              : 0,
+            timestamp: Number.isFinite(Number(body.lastLocation.timestamp))
+              ? Number(body.lastLocation.timestamp)
+              : now,
+          };
+        }
+        await this.state.storage.put(`presence:${deviceId}`, {
+          deviceId,
+          reachable: true,
+          source,
+          lastSeenAt: now,
+          lastLocation,
+        });
+        console.log("[RDesk] presence ping:", { deviceId, source, hasLoc: Boolean(lastLocation) });
+        return json({ ok: true, deviceId, state: "reachable", lastSeenAt: now, lastLocation });
+      } catch {
+        return json({ error: "bad_json" }, 400);
+      }
+    }
+
+    if (url.pathname === "/presence") {
+      const deviceId = cleanId(url.searchParams.get("deviceId"));
+      if (!/^\d{9}$/.test(deviceId)) {
+        return json({ error: "bad_device_id" }, 400);
+      }
+      const live = Boolean(this.findSocket(deviceId));
+      const rec = await this.state.storage.get(`presence:${deviceId}`);
+      return json({
+        ok: true,
+        deviceId,
+        online: live,
+        lastSeenAt: rec ? rec.lastSeenAt : 0,
+        source: live ? "ws" : (rec ? rec.source : null),
+        lastLocation: rec && rec.lastLocation ? rec.lastLocation : null,
+      });
+    }
+
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
@@ -250,6 +324,64 @@ export class RDeskHub {
       }
 
       switch (m.t) {
+        case "presence.ping": {
+          const to = cleanId(m.to);
+          if (!/^\d{9}$/.test(to) || to === a.deviceId) {
+            return sendError(ws, "bad_device_id");
+          }
+          const liveHost = this.findSocket(to);
+          const rec = await this.state.storage.get(`presence:${to}`);
+          const lastLocation = rec && rec.lastLocation ? rec.lastLocation : null;
+          if (liveHost) {
+            safeSend(ws, { t: "presence.status", to, state: "online", lastSeenAt: Date.now(), lastLocation });
+            break;
+          }
+          const pushRec = await this.state.storage.get(`push:${to}`);
+          if (pushRec && pushRec.token && hasFcmConfig(this.env)) {
+            const pushed = await sendFcmWakeup(this.env, pushRec.token, {
+              type: "rdesk_presence_ping",
+              deviceId: to,
+              ts: String(Date.now()),
+            });
+            console.log("[RDesk] silent presence ping FCM:", { to, pushed });
+            if (pushed.unregistered) {
+              await this.state.storage.delete(`push:${to}`);
+            } else if (pushed.ok) {
+              safeSend(ws, {
+                t: "presence.status",
+                to,
+                state: "waking",
+                lastSeenAt: rec ? rec.lastSeenAt : 0,
+                lastLocation,
+              });
+              break;
+            }
+          }
+          safeSend(ws, {
+            t: "presence.status",
+            to,
+            state: "offline",
+            lastSeenAt: rec ? rec.lastSeenAt : 0,
+            lastLocation,
+          });
+          break;
+        }
+
+        case "push.register": {
+          const token = typeof m.token === "string" ? m.token.trim() : "";
+          if (token.length < 20 || token.length > 4096) {
+            return sendError(ws, "bad_push_token");
+          }
+          await this.state.storage.put(`push:${a.deviceId}`, {
+            token,
+            pub: a.pub,
+            updatedAt: Date.now(),
+          });
+          console.log("[RDesk] push.register saved:", { deviceId: a.deviceId, tokenLen: token.length });
+          safeSend(ws, { t: "push.registered" });
+          break;
+        }
+
         case "pair.offer": {
           if (!(await this.allowRate(`pair-offer:${a.deviceId}`, 3, 60_000))) {
             return sendError(ws, "too_many_requests");
@@ -480,13 +612,13 @@ export class RDeskHub {
             invalidReason = "invalid_peer_pub";
           } else if (await deviceIdFromPub(peerPub) !== peerId) {
             invalidReason = "peer_id_mismatch";
-          } else if (!isValidSessionCaps(requestedCaps)) {
+          } else if (!isValidGrantCapabilities(requestedCaps)) {
             invalidReason = "invalid_capabilities";
           } else if (
-            !isValidUnattendedCapabilities(caps) ||
+            !isValidGrantCapabilities(caps) ||
             caps.length !== requestedCaps.length
           ) {
-            invalidReason = "invalid_unattended_capabilities";
+            invalidReason = "invalid_grant_capabilities";
           } else if (!isValidSignature(m.sig)) {
             invalidReason = "invalid_signature_format";
           }
@@ -531,10 +663,21 @@ export class RDeskHub {
             lastConnectedAt: 0,
           };
 
+          const previous = await this.state.storage.get(
+            trustKey(a.deviceId, peerId)
+          );
+          if (previous && previous.peer?.pub === peerPub) {
+            record.createdAt = previous.createdAt;
+            record.lastConnectedAt = previous.lastConnectedAt;
+          }
+
           await this.state.storage.put(
             trustKey(a.deviceId, peerId),
             record
           );
+
+          // Removing a permission must also stop sessions that rely on it.
+          await this.endDisallowedSessions(a.deviceId, peerId, record.caps);
 
           safeSend(ws, {
             t: "trust.granted",
@@ -542,7 +685,7 @@ export class RDeskHub {
             peerPub,
             caps: record.caps,
             createdAt: record.createdAt,
-            lastConnectedAt: 0,
+            lastConnectedAt: record.lastConnectedAt,
           });
 
           const peer = this.findSocket(peerId);
@@ -612,12 +755,6 @@ export class RDeskHub {
 
           if (peer) {
             safeSend(peer, {
-              t: "trust.revoked",
-              peerId: a.deviceId,
-              peerPub: a.pub,
-            });
-
-            safeSend(peer, {
               t: "trust.status.changed",
               peerId: a.deviceId,
               peerPub: a.pub,
@@ -647,6 +784,41 @@ export class RDeskHub {
           const host = this.findSocket(to);
 
           if (!host) {
+            const pushRec = await this.state.storage.get(`push:${to}`);
+            const fcmReady = hasFcmConfig(this.env);
+            const onlineIds = [];
+            for (const s of this.state.getWebSockets()) {
+              try {
+                const sa = s.deserializeAttachment() || {};
+                if (s.readyState === WebSocket.OPEN && sa.authenticated && sa.deviceId) {
+                  onlineIds.push(sa.deviceId);
+                }
+              } catch {}
+            }
+            console.log("[RDesk] host offline:", {
+              from: a.deviceId,
+              to,
+              onlineIds,
+              hasToken: Boolean(pushRec && pushRec.token),
+              fcmReady,
+            });
+            if (pushRec && pushRec.token && fcmReady) {
+              const pushed = await sendFcmWakeup(this.env, pushRec.token, {
+                type: "rdesk_incoming",
+                fromId: a.deviceId,
+                caps: JSON.stringify(caps),
+                ts: String(Date.now()),
+              });
+              console.log("[RDesk] fcm result:", pushed);
+              if (pushed.unregistered) {
+                await this.state.storage.delete(`push:${to}`);
+                return sendError(ws, "unavailable");
+              }
+              if (pushed.ok) {
+                safeSend(ws, { t: "push.waking", to });
+                break;
+              }
+            }
             return sendError(ws, "unavailable");
           }
 
@@ -804,7 +976,7 @@ export class RDeskHub {
                 !currentGrant ||
                 currentGrant.host.pub !== s.host.pub ||
                 currentGrant.peer.pub !== s.viewer.pub ||
-                !isSubset(granted, currentGrant.caps)
+                !isAllowedByGrant(granted, currentGrant.caps)
               ) {
                 await this.state.storage.delete(`session:${sid}`);
                 await this.releaseSessionLocks(sid, s);
@@ -913,7 +1085,7 @@ export class RDeskHub {
               !currentGrant ||
               currentGrant.host.pub !== s.host.pub ||
               currentGrant.peer.pub !== s.viewer.pub ||
-              !isSubset(s.caps, currentGrant.caps)
+              !isAllowedByGrant(s.caps, currentGrant.caps)
             ) {
               await this.state.storage.delete(`session:${sid}`);
               await this.releaseSessionLocks(sid, s);
@@ -1093,6 +1265,29 @@ export class RDeskHub {
     });
   }
 
+  // Ends this host's unattended sessions that the new grant no longer covers.
+  async endDisallowedSessions(hostId, viewerId, caps) {
+    const sessions = await this.state.storage.list({ prefix: "session:" });
+    for (const [key, session] of sessions) {
+      if (
+        !session.unattended ||
+        session.host.deviceId !== hostId ||
+        session.viewer.deviceId !== viewerId ||
+        isAllowedByGrant(session.caps, caps)
+      ) continue;
+      const sessionId = key.slice("session:".length);
+      for (const id of [hostId, viewerId]) {
+        safeSend(this.findSocket(id), {
+          t: "session.ended",
+          sessionId,
+          reason: "trust_revoked",
+        });
+      }
+      await this.state.storage.delete(key);
+      await this.releaseSessionLocks(sessionId, session);
+    }
+  }
+
   async endSessionsBetween(deviceA, deviceB, reason) {
     const sessions = await this.state.storage.list({
       prefix: "session:",
@@ -1256,11 +1451,11 @@ function trustGrantFailure(peerId, peerPub, code, reason) {
 
 function isAuthorizedUnattendedSession(grant, hostPub, viewerPub, caps) {
   return !!grant &&
-    isValidUnattendedCapabilities(caps) &&
-    isValidUnattendedCapabilities(grant.caps) &&
+    isValidSessionCaps(caps) &&
+    isValidGrantCapabilities(grant.caps) &&
     grant.host?.pub === hostPub &&
     grant.peer?.pub === viewerPub &&
-    isSubset(caps, grant.caps);
+    isAllowedByGrant(caps, grant.caps);
 }
 
 function trustStatusResult(direction, peerId, peerPub, record, granted) {
@@ -1280,12 +1475,6 @@ function trustKey(hostId, peerId) {
   return `trust:${hostId}:${peerId}`;
 }
 
-function isSubset(values, allowed) {
-  return Array.isArray(values) &&
-    Array.isArray(allowed) &&
-    values.every((value) => allowed.includes(value));
-}
-
 function isValidSessionCaps(value) {
   if (!Array.isArray(value) || value.length === 0) return false;
   const caps = validCaps(value);
@@ -1296,10 +1485,22 @@ function isValidSessionCaps(value) {
     (!caps.includes("control") || caps.includes("view"));
 }
 
-function isValidUnattendedCapabilities(value) {
+// Saved permissions: "control" does not imply "view", so that Screen Watch and
+// Screen Control stay independent. Mirrors lib/protocol.dart in the app.
+function isValidGrantCapabilities(value) {
   return Array.isArray(value) && value.length > 0 &&
-    isValidSessionCaps(value) &&
-    !value.includes("view") && !value.includes("control");
+    validCaps(value).length === value.length;
+}
+
+// A control session is view+control and needs only the control permission.
+function isAllowedByGrant(requested, granted) {
+  return Array.isArray(requested) && requested.length > 0 &&
+    Array.isArray(granted) &&
+    requested.every((cap) =>
+      granted.includes(cap) ||
+      (cap === "view" &&
+        requested.includes("control") &&
+        granted.includes("control")));
 }
 
 function trustGrantMessage(
@@ -1424,4 +1625,162 @@ function cryptoRandomInt(min, max) {
 
   return min + (a[0] % (max - min + 1));
 }
-export { isValidSessionCaps, isValidUnattendedCapabilities, isValidPub, isValidSignature, isValidFingerprint, trustGrantFailure, trustStatusResult, isAuthorizedUnattendedSession };
+
+
+// --- FCM HTTP v1 Wake-Up Helper (Web Crypto, zero npm dependencies) ---
+let _fcmTokenCache = { accessToken: "", expiresAt: 0 };
+
+function hasFcmConfig(env) {
+  return !!(
+    env &&
+    typeof env.FCM_PROJECT_ID === "string" &&
+    env.FCM_PROJECT_ID.trim() &&
+    typeof env.FCM_CLIENT_EMAIL === "string" &&
+    env.FCM_CLIENT_EMAIL.trim() &&
+    typeof env.FCM_PRIVATE_KEY === "string" &&
+    env.FCM_PRIVATE_KEY.includes("PRIVATE KEY")
+  );
+}
+
+function strToB64u(str) {
+  return bytesToB64u(new TextEncoder().encode(str));
+}
+
+function pemToArrayBuffer(pem) {
+  const normalized = pem
+    .replace(/\\n/g, "\n")
+    .replace(/-----BEGIN PRIVATE KEY-----/g, "")
+    .replace(/-----END PRIVATE KEY-----/g, "")
+    .replace(/\s+/g, "");
+  const binary = atob(normalized);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+async function getFcmAccessToken(env) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (_fcmTokenCache.accessToken && _fcmTokenCache.expiresAt - 60 > nowSec) {
+    return _fcmTokenCache.accessToken;
+  }
+  const header = strToB64u(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+  const claim = strToB64u(
+    JSON.stringify({
+      iss: env.FCM_CLIENT_EMAIL.trim(),
+      scope: "https://www.googleapis.com/auth/firebase.messaging",
+      aud: "https://oauth2.googleapis.com/token",
+      iat: nowSec,
+      exp: nowSec + 3600,
+    })
+  );
+  const signingInput = `${header}.${claim}`;
+  const key = await crypto.subtle.importKey(
+    "pkcs8",
+    pemToArrayBuffer(env.FCM_PRIVATE_KEY),
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const signature = await crypto.subtle.sign(
+    "RSASSA-PKCS1-v1_5",
+    key,
+    new TextEncoder().encode(signingInput)
+  );
+  const assertion = `${signingInput}.${bytesToB64u(new Uint8Array(signature))}`;
+
+  const res = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      assertion,
+    }),
+  });
+  if (!res.ok) {
+    console.error("[RDesk] OAuth token failed:", res.status, await res.text());
+    return null;
+  }
+  const data = await res.json();
+  if (!data.access_token) return null;
+  _fcmTokenCache = {
+    accessToken: data.access_token,
+    expiresAt: nowSec + (Number(data.expires_in) || 3600),
+  };
+  return data.access_token;
+}
+
+async function sendFcmWakeup(env, token, data) {
+  try {
+    const accessToken = await getFcmAccessToken(env);
+    if (!accessToken) return { ok: false, unregistered: false };
+    const projectId = env.FCM_PROJECT_ID.trim();
+    const res = await fetch(
+      `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/messages:send`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          message: {
+            token,
+            android: {
+              priority: "HIGH",
+              ttl: "60s",
+            },
+            data,
+          },
+        }),
+      }
+    );
+    if (res.ok) return { ok: true, unregistered: false };
+    const errText = await res.text();
+    console.error("[RDesk] FCM send failed:", res.status, errText);
+    const unregistered =
+      res.status === 404 || errText.includes("UNREGISTERED");
+    return { ok: false, unregistered };
+  } catch (e) {
+    console.error("[RDesk] FCM exception:", String(e));
+    return { ok: false, unregistered: false };
+  }
+}
+
+function getAppConfig(env) {
+  const minRaw = Number(env && env.MIN_APP_VERSION_CODE);
+  const minVersionCode =
+    Number.isFinite(minRaw) && minRaw >= 1 ? Math.floor(minRaw) : 1;
+  const latestRaw = Number(env && env.LATEST_APP_VERSION_CODE);
+  const latestVersionCode =
+    Number.isFinite(latestRaw) && latestRaw >= minVersionCode
+      ? Math.floor(latestRaw)
+      : minVersionCode;
+  const latestVersionName =
+    env && typeof env.LATEST_APP_VERSION_NAME === "string" && env.LATEST_APP_VERSION_NAME.trim()
+      ? env.LATEST_APP_VERSION_NAME.trim()
+      : "0.1.0";
+  const title =
+    env && typeof env.UPDATE_TITLE === "string" && env.UPDATE_TITLE.trim()
+      ? env.UPDATE_TITLE.trim()
+      : "Update Required";
+  const notice =
+    env && typeof env.UPDATE_NOTICE === "string"
+      ? env.UPDATE_NOTICE.trim()
+      : "";
+  const updateUrl =
+    env && typeof env.UPDATE_URL === "string"
+      ? env.UPDATE_URL.trim()
+      : "";
+  return {
+    minVersionCode,
+    latestVersionCode,
+    latestVersionName,
+    title,
+    notice,
+    updateUrl,
+  };
+}
+
+export { isValidSessionCaps, isValidGrantCapabilities, isAllowedByGrant, isValidPub, isValidSignature, isValidFingerprint, trustGrantFailure, trustStatusResult, isAuthorizedUnattendedSession };
